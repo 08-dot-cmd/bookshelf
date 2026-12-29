@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>My bookshelf</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Bookshelf">
+<meta name="claude:search" content="A PDF book reader with a personal library. Add PDF files, turn pages by swiping, highlight selected lines and bookmark pages, all saved on the device. It looks like a small bookshelf of covers, similar to an e-reader app.">
+<style>
+:root{color-scheme:light;--bg:#e9eee9;--ink:#17302a;--soft:#52685f;--card:#fbfdfb;--line:#c5d2ca;--mark:#ffd83d;--rib:#b3264f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#101c19;--ink:#e3eee8;--soft:#98b0a6;--card:#1a2b26;--line:#334a42;--rib:#f06a90}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#101c19;--ink:#e3eee8;--soft:#98b0a6;--card:#1a2b26;--line:#334a42;--rib:#f06a90}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 Georgia,"Times New Roman",serif}
+[hidden]{display:none!important}
+button,.add{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:9px 12px;cursor:pointer}
+button:disabled{opacity:.4}
+.screen{height:100%;display:flex;flex-direction:column;min-height:0}
+#library{overflow:auto;display:block;padding:0 16px}
+h1{font-size:2rem;margin:20px 0 8px}
+p{color:var(--soft)}
+.add{display:inline-block;background:var(--ink);color:var(--bg)}
+#shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:20px 14px;padding:20px 0}
+.book button{display:block;width:100%}
+.cover{padding:0!important;aspect-ratio:2/3;overflow:hidden;border-radius:2px 8px 8px 2px!important;border-left:6px solid var(--ink)!important}
+.cover img{width:100%;height:100%;object-fit:cover}
+.book div{font-size:.9rem;margin:6px 0;overflow-wrap:anywhere}
+.book small{display:block;color:var(--soft)}
+.book .del{font-size:.8rem;padding:4px}
+header,footer{display:flex;gap:6px;align-items:center;padding:6px 8px;flex:none}
+header span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+footer{justify-content:space-between}
+#stage{flex:1;overflow:auto;min-height:0;touch-action:pan-y pinch-zoom}
+#page{position:relative;margin:0 auto;background:#fff}
+#page canvas{display:block}
+.leaf{position:absolute;top:0;left:0;z-index:2;background:#fff;transform-origin:left center;backface-visibility:hidden;pointer-events:none;box-shadow:6px 0 18px rgba(0,0,0,.35)}
+#page{perspective:1600px}
+#stage{overflow-x:hidden!important}
+#hls,.leaf .hls{position:absolute;inset:0;opacity:.45;mix-blend-mode:multiply;pointer-events:none}
+.hls i{position:absolute;background:var(--mark)}
+.textLayer{position:absolute;inset:0;overflow:hidden;line-height:1;text-align:initial}
+.textLayer span,.textLayer br{color:transparent;position:absolute;white-space:pre;transform-origin:0 0;cursor:text}
+.textLayer ::selection{background:rgba(40,110,220,.35)}
+#ribbon{position:absolute;top:0;right:14px;width:20px;height:44px;background:var(--rib);clip-path:polygon(0 0,100% 0,100% 100%,50% 75%,0 100%)}
+#notes{position:fixed;inset:auto 0 0;max-height:70%;overflow:auto;background:var(--card);border-top:2px solid var(--ink);padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px));z-index:5}
+.row{display:flex;gap:6px;margin:8px 0}
+.row button:first-child{flex:1;text-align:left}
+input[type=number]{width:4.5em;font:inherit;padding:6px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+</style>
+</head>
+<body>
+<main id="library" class="screen">
+<h1>My bookshelf</h1>
+<label class="add">Add PDFs<input id="file" type="file" accept="application/pdf" multiple hidden></label>
+<p id="status" role="status"></p>
+<div id="shelf"></div>
+</main>
+<section id="reader" class="screen" hidden>
+<header><button id="back">Library</button><span id="title"></span><button id="bm">Bookmark</button><button id="open">Notes</button></header>
+<div id="stage"><div id="page"></div></div>
+<footer><button id="prev" aria-label="Previous page">‹</button><span><input id="num" type="number" min="1" aria-label="Page number"> <span id="total"></span></span><button id="hl" disabled>Highlight</button><button id="next" aria-label="Next page">›</button></footer>
+<div id="notes" hidden></div>
+</section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js" crossorigin="anonymous"></script>
+<script>
+const $=id=>document.getElementById(id);
+let db,book,pdf,token=0,pending=null;
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const store=(n,m='readonly')=>db.transaction(n,m).objectStore(n);
+const save=()=>req(store('books','readwrite').put(book)).catch(()=>alertMsg('Couldn’t save. Your phone may be out of space.'));
+const alertMsg=t=>{$('status').textContent=t;$('title').textContent=t};
+
+const clean=s=>s.replace(/\.(pdf|epub|mobi|azw3?|docx?|txt|rtf|djvu|indd|html?)(?![a-z0-9])/gi,'').trim()||s;
+function el(tag,text,fn,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(fn)e.onclick=fn;if(cls)e.className=cls;return e}
+
+async function shelf(){
+  const books=(await req(store('books').getAll())).sort((a,b)=>(b.opened||0)-(a.opened||0));
+  $('shelf').replaceChildren(...books.map(b=>{
+    b.title=clean(b.title);
+    const d=el('article','',null,'book'),c=el('button','',()=>openBook(b.id),'cover'),img=el('img');
+    img.src=b.cover;img.alt='Open '+b.title;c.append(img);
+    const t=el('div',b.title);t.append(el('small','Page '+b.page+' of '+b.total));
+    let armed=false;
+    const x=el('button','Remove',async()=>{
+      if(!armed){armed=true;x.textContent='Tap again to delete book and notes';return}
+      await req(store('books','readwrite').delete(b.id));await req(store('files','readwrite').delete(b.id));shelf();
+    },'del');
+    const ren=el('button','Rename',()=>{
+      const input=el('input'),ok=el('button','Save name',async()=>{
+        const v=input.value.trim();if(!v)return;
+        b.title=v;await req(store('books','readwrite').put(b));shelf();
+      });
+      input.value=b.title;input.setAttribute('aria-label','Book name');input.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:6px';
+      input.onkeydown=e=>{if(e.key==='Enter')ok.click()};
+      t.replaceChildren(input,ok);ren.hidden=true;input.focus();
+    },'del');
+    d.append(c,t,ren,x);return d;
+  }));
+  if(!books.length)$('shelf').append(el('p','No books yet. Tap “Add PDFs”, open your books folder and select them.'));
+}
+
+$('file').onchange=async e=>{
+  const failed=[];
+  for(const f of [...e.target.files]){
+    $('status').textContent='Adding '+f.name+'…';
+    try{
+      const id=f.name+'|'+f.size;
+      if(await req(store('books').get(id)))continue;
+      const buf=await f.arrayBuffer();
+      const doc=await pdfjsLib.getDocument({data:buf.slice(0)}).promise;
+      const p=await doc.getPage(1),vp=p.getViewport({scale:260/p.getViewport({scale:1}).width}),c=document.createElement('canvas');
+      c.width=vp.width;c.height=vp.height;
+      await p.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+      const meta=await doc.getMetadata().catch(()=>null);
+      let name=String(meta?.info?.Title||'').trim();
+      if(name.length<3||/^(untitled|microsoft word|document\d*$)|\.(pdf|docx?|indd|qxd|tex|dvi)$/i.test(name))name=f.name.replace(/\.pdf$/i,'').replace(/_+/g,' ').trim();
+      await req(store('files','readwrite').put(buf,id));
+      await req(store('books','readwrite').put({id,title:name,page:1,total:doc.numPages,cover:c.toDataURL('image/jpeg',.8),hl:{},marks:[]}));
+      doc.destroy();
+    }catch(err){failed.push(f.name)}
+  }
+  e.target.value='';
+  $('status').textContent=failed.length?'Couldn’t add: '+failed.join(', ')+'. The file may be locked, damaged or too large for this phone.':'';
+  shelf();
+};
+
+async function openBook(id){
+  try{
+    book=await req(store('books').get(id));
+    book.title=clean(book.title);
+    const f=await req(store('files').get(id));
+    pdf=await pdfjsLib.getDocument({data:f instanceof ArrayBuffer?f:await f.arrayBuffer()}).promise;
+    book.opened=Date.now();save();
+    $('library').hidden=true;$('reader').hidden=false;
+    $('title').textContent=book.title;$('total').textContent='of '+book.total;$('num').max=book.total;
+    $('page').replaceChildren();
+    show(book.page);
+  }catch(e){$('status').textContent='Couldn’t open that book. Remove it and add it again. Details: '+(e?.name||'')+' '+(e?.message||e)}
+}
+
+async function show(n){
+  const t=++token;
+  book.page=Math.min(Math.max(1,n|0),book.total);save();
+  pending=null;$('hl').disabled=true;getSelection().removeAllRanges();
+  const p=await pdf.getPage(book.page);
+  const scale=Math.min($('stage').clientWidth,900)/p.getViewport({scale:1}).width;
+  const vp=p.getViewport({scale}),r=window.devicePixelRatio||1,c=document.createElement('canvas');
+  c.width=vp.width*r;c.height=vp.height*r;c.style.width=vp.width+'px';c.style.height=vp.height+'px';
+  await p.render({canvasContext:c.getContext('2d'),viewport:vp,transform:[r,0,0,r,0,0]}).promise;
+  const text=await p.getTextContent();
+  if(t!==token)return;
+  const old=$('page').querySelector(':scope>canvas'),was=shown,dir=Math.sign(book.page-was);
+  const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const turn=[{transform:'rotateY(0deg)',filter:'brightness(1)'},{transform:'rotateY(-100deg)',filter:'brightness(.65)'}],timing={duration:450,easing:'ease-in-out',fill:'forwards'};
+  $('page').querySelectorAll('.leaf').forEach(x=>x.remove());
+  if(dir<0&&old&&!still){
+    const copy=el('canvas');copy.width=c.width;copy.height=c.height;copy.style.cssText=c.style.cssText;copy.getContext('2d').drawImage(c,0,0);
+    const f=leaf(copy,book.page);$('page').append(f);
+    await f.animate([turn[1],turn[0]],timing).finished.catch(()=>{});
+    if(t!==token){f.remove();return}
+  }
+  const layer=el('div','',null,'textLayer'),hls=el('div'),page=$('page');
+  hls.id='hls';layer.style.setProperty('--scale-factor',scale);
+  page.style.width=vp.width+'px';page.style.height=vp.height+'px';
+  page.style.transformOrigin='top center';
+  page.style.transform=`scaleY(${Math.min(1.5,Math.max(1,$('stage').clientHeight/vp.height))})`;
+  page.replaceChildren(c,hls,layer);
+  pdfjsLib.renderTextLayer({textContentSource:text,container:layer,viewport:vp,textDivs:[]});
+  $('stage').scrollTop=0;shown=book.page;paint();
+  if(dir>0&&old&&!still){const f=leaf(old,was);page.append(f);f.animate(turn,timing).onfinish=()=>f.remove()}
+}
+
+let shown=1;
+function fill(h,page){
+  h.replaceChildren(...(book.hl[page]||[]).flatMap(x=>x.rects.map(([l,t,w,ht])=>{
+    const i=el('i');i.style.cssText=`left:${l*100}%;top:${t*100}%;width:${w*100}%;height:${ht*100}%`;return i;
+  })));
+}
+function leaf(canvas,page){
+  const d=el('div','',null,'leaf'),h=el('div','',null,'hls');fill(h,page);d.append(canvas,h);return d;
+}
+function paint(){
+  const h=$('hls');if(!h)return;
+  fill(h,shown);
+  const on=book.marks.includes(book.page);
+  $('ribbon')?.remove();
+  if(on){const r=el('div');r.id='ribbon';$('page').append(r)}
+  $('bm').textContent=on?'Bookmarked':'Bookmark';
+  $('num').value=book.page;
+  $('prev').disabled=book.page<=1;$('next').disabled=book.page>=book.total;
+}
+
+document.addEventListener('selectionchange',()=>{
+  const s=getSelection();
+  if($('reader').hidden||s.isCollapsed||!$('page').contains(s.anchorNode)||!$('page').contains(s.focusNode))return;
+  const box=$('page').getBoundingClientRect();
+  const rects=[...s.getRangeAt(0).getClientRects()].filter(r=>r.width>1&&r.height>1&&r.height<box.height*.08)
+    .map(r=>[(r.left-box.left)/box.width,(r.top-box.top)/box.height,r.width/box.width,r.height/box.height]);
+  if(rects.length){pending={rects,text:s.toString().trim()};$('hl').disabled=false}
+});
+$('hl').onpointerdown=e=>e.preventDefault();
+$('hl').onclick=()=>{
+  if(!pending)return;
+  (book.hl[book.page]||=[]).push(pending);pending=null;$('hl').disabled=true;
+  getSelection().removeAllRanges();save();paint();
+};
+
+function notes(){
+  const box=$('notes');box.replaceChildren(el('button','Close',()=>box.hidden=true));
+  const row=(label,page,del)=>{const d=el('div','',null,'row');d.append(el('button',label,()=>{box.hidden=true;show(page)}),el('button','Delete',()=>{del();save();paint();notes()}));box.append(d)};
+  box.append(el('h3','Bookmarked pages'));
+  [...book.marks].sort((a,b)=>a-b).forEach(p=>row('Page '+p,p,()=>book.marks=book.marks.filter(m=>m!==p)));
+  if(!book.marks.length)box.append(el('p','Tap “Bookmark” on any page to mark it.'));
+  box.append(el('h3','Highlights'));
+  const pages=Object.keys(book.hl).map(Number).filter(p=>book.hl[p].length);
+  pages.forEach(p=>book.hl[p].forEach(h=>row('p. '+p+': '+h.text,p,()=>book.hl[p].splice(book.hl[p].indexOf(h),1))));
+  if(!pages.length)box.append(el('p','Press and hold on text, drag to select, then tap “Highlight”.'));
+  box.hidden=false;
+}
+
+$('open').onclick=notes;
+$('bm').onclick=()=>{const p=book.page;book.marks=book.marks.includes(p)?book.marks.filter(m=>m!==p):[...book.marks,p];save();paint()};
+$('prev').onclick=()=>show(book.page-1);
+$('next').onclick=()=>show(book.page+1);
+$('num').onchange=e=>show(+e.target.value);
+$('back').onclick=()=>{token++;$('reader').hidden=true;$('notes').hidden=true;$('library').hidden=false;pdf.destroy();shelf()};
+addEventListener('keydown',e=>{if($('reader').hidden||e.target.id==='num')return;if(e.key==='ArrowRight')show(book.page+1);if(e.key==='ArrowLeft')show(book.page-1)});
+
+let start=null;
+$('stage').addEventListener('touchstart',e=>{const t=e.touches[0];start=e.touches.length===1&&getSelection().isCollapsed?{x:t.clientX,y:t.clientY,at:Date.now()}:null},{passive:true});
+$('stage').addEventListener('touchend',e=>{
+  if(!start||!getSelection().isCollapsed||(window.visualViewport?.scale||1)>1.05)return;
+  const t=e.changedTouches[0],dx=t.clientX-start.x,dy=t.clientY-start.y;
+  if(Date.now()-start.at<600&&Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy))show(book.page+(dx<0?1:-1));
+  start=null;
+},{passive:true});
+let width=innerWidth,timer;
+addEventListener('resize',()=>{if(innerWidth===width)return;width=innerWidth;clearTimeout(timer);timer=setTimeout(()=>{if(!$('reader').hidden)show(book.page)},200)});
+
+const open=indexedDB.open('bookshelf',1);
+open.onupgradeneeded=()=>{open.result.createObjectStore('books',{keyPath:'id'});open.result.createObjectStore('files')};
+req(open).then(d=>{db=d;navigator.storage?.persist?.().catch(()=>{});shelf()}).catch(()=>{$('status').textContent='This browser is blocking storage, so books can’t be saved. Try opening the page outside private browsing.';$('file').disabled=true});
+</script>
+<script>navigator.serviceWorker?.register('sw.js').catch(()=>{});</script>
+</body>
+</html>
